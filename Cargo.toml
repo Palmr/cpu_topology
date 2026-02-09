@@ -1,0 +1,10 @@
+[package]
+name = "cpu_topology"
+version = "0.1.0"
+edition = "2024"
+description = "Reads AMD CPU cache and topology information via CPUID"
+authors = ["Nick Palmer <nick@palmr.co.uk>"]
+license = "MIT"
+repository = "https://github.com/palmr/cpu_topology"
+
+[dependencies]
