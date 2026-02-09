@@ -1,6 +1,6 @@
 # cpu_topology
 
-A tool that reads AMD CPU cache and topology information directly via CPUID instructions. No dependencies — just `std::arch` intrinsics.
+A tool that reads AMD CPU cache and topology information directly via CPUID instructions. No crate dependencies — uses `std::arch` intrinsics and glibc FFI for CPU affinity.
 
 ## CPUID leaves queried
 
