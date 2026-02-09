@@ -1,3 +1,5 @@
+use std::fmt;
+
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::{__cpuid, __cpuid_count, __get_cpuid_max};
 
@@ -6,7 +8,6 @@ use std::arch::x86::{__cpuid, __cpuid_count, __get_cpuid_max};
 
 // AMD CPUID function numbers (APM Vol. 3, Appendix E)
 const CPUID_FN_BASIC: u32 = 0x0000_0000;
-const CPUID_FN_MAX_EXTENDED: u32 = 0x8000_0000;
 const CPUID_FN_CACHE_TOPOLOGY: u32 = 0x8000_001D;
 const CPUID_FN_PROCESSOR_TOPOLOGY: u32 = 0x8000_001E;
 const CPUID_FN_EXTENDED_CPU_TOPOLOGY: u32 = 0x8000_0026;
@@ -61,8 +62,66 @@ fn get_cache_type(cache_type: u32) -> &'static str {
     }
 }
 
+fn get_level_type_name(level_type: u8) -> &'static str {
+    match level_type {
+        1 => "Core",
+        2 => "Complex",
+        3 => "Die",
+        4 => "Socket",
+        _ => "Reserved",
+    }
+}
+
+impl fmt::Display for CacheInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "L{} {}:", self.level, self.cache_type)?;
+        writeln!(f, "  Size: {} KB", self.size_kb)?;
+        writeln!(f, "  Line Size: {} bytes", self.line_size)?;
+        writeln!(f, "  Partitions: {}", self.partitions)?;
+        writeln!(f, "  Associativity: {}{}",
+            self.associativity,
+            if self.fully_associative { " (Fully Associative)" } else { "-way" }
+        )?;
+        writeln!(f, "  Sets: {}", self.sets)?;
+        write!(f, "  Shared by {} logical processors", self.shared_by_cores)
+    }
+}
+
+impl fmt::Display for TopologyInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "APIC ID: {}", self.apic_id)?;
+        writeln!(f, "Compute Unit ID: {}", self.compute_unit_id)?;
+        writeln!(f, "Cores per Compute Unit: {}", self.cores_per_compute_unit)?;
+        writeln!(f, "Node ID: {}", self.node_id)?;
+        write!(f, "Nodes per Processor: {}", self.nodes_per_processor)
+    }
+}
+
+impl fmt::Display for ExtendedTopologyLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = get_level_type_name(self.level_type);
+        writeln!(f, "  {} (type {}):", name, self.level_type)?;
+        writeln!(f, "    Logical Processors: {}", self.num_logical_processors)?;
+        write!(f, "    APIC ID Mask Width: {} bits", self.mask_width)?;
+        if self.asymmetric_topology {
+            write!(f, "\n    Asymmetric Topology: yes")?;
+        }
+        if self.heterogeneous_cores {
+            write!(f, "\n    Heterogeneous Cores: yes")?;
+        }
+        if let Some(core) = &self.core_info {
+            write!(f, "\n    Core Type: {}", core.core_type)?;
+            write!(f, "\n    Native Model ID: {}", core.native_model_id)?;
+            if let Some(ranking) = core.efficiency_ranking {
+                write!(f, "\n    Power Efficiency Ranking: {}", ranking)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 fn max_extended_leaf() -> u32 {
-    unsafe { __get_cpuid_max(CPUID_FN_MAX_EXTENDED).0 }
+    unsafe { __get_cpuid_max(0x8000_0000).0 }
 }
 
 fn cpuid_with_ecx(leaf: u32, sub_leaf: u32) -> (u32, u32, u32, u32) {
@@ -75,7 +134,7 @@ fn query_cache_topology() -> Vec<CacheInfo> {
     let mut ecx_value = 0u32;
 
     if max_extended_leaf() < CPUID_FN_CACHE_TOPOLOGY {
-        println!("Extended CPUID function 8000_001D not supported");
+        println!("Cache topology not supported (CPUID Fn{:08X} unavailable)", CPUID_FN_CACHE_TOPOLOGY);
         return caches;
     }
 
@@ -173,16 +232,6 @@ fn check_extended_topology_support() -> bool {
     max_extended_leaf() >= CPUID_FN_EXTENDED_CPU_TOPOLOGY
 }
 
-fn get_level_type_name(level_type: u8) -> &'static str {
-    match level_type {
-        1 => "Core",
-        2 => "Complex",
-        3 => "Die",
-        4 => "Socket",
-        _ => "Reserved",
-    }
-}
-
 fn query_extended_topology() -> Vec<ExtendedTopologyLevel> {
     let mut levels = Vec::new();
 
@@ -252,8 +301,53 @@ fn query_extended_topology() -> Vec<ExtendedTopologyLevel> {
     levels
 }
 
+unsafe extern "C" {
+    safe fn sched_getcpu() -> i32;
+    unsafe fn sched_setaffinity(pid: i32, cpusetsize: usize, mask: *const u8) -> i32;
+}
+
+fn set_affinity(core: usize) {
+    // CPU_SET is a bitmask — 1024 bits (128 bytes) on Linux
+    let mut mask = [0u8; 128];
+    mask[core / 8] = 1 << (core % 8);
+    let ret = unsafe { sched_setaffinity(0, mask.len(), mask.as_ptr()) };
+    if ret != 0 {
+        eprintln!("Failed to set CPU affinity to core {}", core);
+        std::process::exit(1);
+    }
+}
+
+fn parse_args() -> Option<usize> {
+    let args: Vec<String> = std::env::args().collect();
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--core" {
+            if i + 1 >= args.len() {
+                eprintln!("--core requires a CPU number");
+                std::process::exit(1);
+            }
+            match args[i + 1].parse::<usize>() {
+                Ok(n) => return Some(n),
+                Err(_) => {
+                    eprintln!("Invalid core number: {}", args[i + 1]);
+                    std::process::exit(1);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 fn main() {
+    if let Some(core) = parse_args() {
+        set_affinity(core);
+    }
+
     println!("=== AMD CPU Cache and Topology Information ===\n");
+
+    let cpu = sched_getcpu();
+    println!("Running on logical CPU: {}", cpu);
 
     // Check CPU vendor
     unsafe {
@@ -273,64 +367,32 @@ fn main() {
     }
 
     // Query cache topology
-    println!("\n--- Cache Topology (CPUID 8000_001D) ---");
+    println!("\n--- Cache Topology ---");
     let caches = query_cache_topology();
-
     if caches.is_empty() {
         println!("No cache information available or not supported.");
     } else {
         for cache in &caches {
-            println!("\nL{} {}:", cache.level, cache.cache_type);
-            println!("  Size: {} KB", cache.size_kb);
-            println!("  Line Size: {} bytes", cache.line_size);
-            println!("  Partitions: {}", cache.partitions);
-            println!("  Associativity: {}{}",
-                     cache.associativity,
-                     if cache.fully_associative { " (Fully Associative)" } else { "-way" }
-            );
-            println!("  Sets: {}", cache.sets);
-            println!("  Shared by {} logical processors", cache.shared_by_cores);
+            println!("\n{cache}");
         }
     }
 
     // Query processor topology
-    println!("\n--- Processor Topology (CPUID 8000_001E) ---");
-    if let Some(topo) = query_processor_topology() {
-        println!("APIC ID: {}", topo.apic_id);
-        println!("Compute Unit ID: {}", topo.compute_unit_id);
-        println!("Cores per Compute Unit: {}", topo.cores_per_compute_unit);
-        println!("Node ID: {}", topo.node_id);
-        println!("Nodes per Processor: {}", topo.nodes_per_processor);
-    } else {
-        println!("Processor topology information not available.");
+    println!("\n--- Processor Topology ---");
+    match query_processor_topology() {
+        Some(topo) => println!("{topo}"),
+        None => println!("Processor topology information not available."),
     }
 
     // Query extended topology
-    println!("\n--- Extended CPU Topology (CPUID 8000_0026) ---");
+    println!("\n--- Extended CPU Topology ---");
     let ext_topo = query_extended_topology();
-
     if ext_topo.is_empty() {
         println!("Extended CPU topology not available or not supported.");
     } else {
         println!("Extended APIC ID: {}", ext_topo[0].extended_apic_id);
         for level in &ext_topo {
-            let name = get_level_type_name(level.level_type);
-            println!("\n  {} (type {}):", name, level.level_type);
-            println!("    Logical Processors: {}", level.num_logical_processors);
-            println!("    APIC ID Mask Width: {} bits", level.mask_width);
-            if level.asymmetric_topology {
-                println!("    Asymmetric Topology: yes");
-            }
-            if level.heterogeneous_cores {
-                println!("    Heterogeneous Cores: yes");
-            }
-            if let Some(core) = &level.core_info {
-                println!("    Core Type: {}", core.core_type);
-                println!("    Native Model ID: {}", core.native_model_id);
-                if let Some(ranking) = core.efficiency_ranking {
-                    println!("    Power Efficiency Ranking: {}", ranking);
-                }
-            }
+            println!("\n{level}");
         }
     }
 

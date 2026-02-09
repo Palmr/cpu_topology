@@ -16,6 +16,12 @@ A tool that reads AMD CPU cache and topology information directly via CPUID inst
 cargo run
 ```
 
+Pin to a specific logical CPU with `--core`:
+
+```
+cargo run -- --core 0
+```
+
 Requires an AMD processor. The program will warn on other vendors and some leaves may not be available on older AMD parts.
 
 ## Example output
@@ -23,9 +29,10 @@ Requires an AMD processor. The program will warn on other vendors and some leave
 ```
 === AMD CPU Cache and Topology Information ===
 
+Running on logical CPU: 0
 CPU Vendor: AuthenticAMD
 
---- Cache Topology (CPUID 8000_001D) ---
+--- Cache Topology ---
 
 L1 Data Cache:
   Size: 32 KB
@@ -59,15 +66,15 @@ L3 Unified Cache:
   Sets: 32768
   Shared by 16 logical processors
 
---- Processor Topology (CPUID 8000_001E) ---
-APIC ID: 9
-Compute Unit ID: 4
+--- Processor Topology ---
+APIC ID: 0
+Compute Unit ID: 0
 Cores per Compute Unit: 2
 Node ID: 0
 Nodes per Processor: 1
 
---- Extended CPU Topology (CPUID 8000_0026) ---
-Extended APIC ID: 9
+--- Extended CPU Topology ---
+Extended APIC ID: 0
 
   Core (type 1):
     Logical Processors: 2
